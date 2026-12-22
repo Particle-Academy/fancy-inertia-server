@@ -15,6 +15,7 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass, field
+from urllib.parse import unquote
 
 
 @dataclass
@@ -46,8 +47,10 @@ class Response:
 class Client:
     """Calls an ASGI app directly, with no socket and no event loop reuse."""
 
-    def __init__(self, app) -> None:
+    def __init__(self, app, *, raw_path: bool = True) -> None:
         self.app = app
+        # `raw_path` is optional in the ASGI spec, so a server may leave it out.
+        self.raw_path = raw_path
 
     def get(self, path: str, headers: dict[str, str] | None = None) -> Response:
         return self.request("GET", path, headers)
@@ -70,15 +73,20 @@ class Client:
             "http_version": "1.1",
             "method": method,
             "scheme": "http",
-            "path": path,
+            # Percent-DECODED, as every real server does; only raw_path keeps the bytes.
+            "path": unquote(path),
             "raw_path": path.encode(),
-            "query_string": query.encode(),
+            # latin-1, so a test can send any byte.
+            "query_string": query.encode("latin-1"),
             "root_path": "",
             "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
             "server": ("testserver", 80),
             "client": ("testclient", 50000),
             "state": {},
         }
+
+        if not self.raw_path:
+            del scope["raw_path"]
 
         received = False
 

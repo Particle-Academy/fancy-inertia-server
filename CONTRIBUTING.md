@@ -32,12 +32,12 @@ implements it** — not as the Inertia documentation describes it. The contract 
 reading `@inertiajs/core`'s source. Three clauses matter more than the rest, and
 each has a fixture:
 
-1. **A stale asset version is a BARE `409`.** `409` *with* `X-Inertia-Location`
-   is the external-redirect branch; `isLocationVisit()` in the client is
-   literally `hasStatus(409) && hasHeader("x-inertia-location")`. Adding the
-   header on a version mismatch makes every stale response read as a redirect,
-   and the app-update banner never appears. The protocol docs invite exactly
-   this misreading.
+1. **A stale asset version is a `409`, and never reaches the handler.** The contract
+   wants it bare; that is `stale_response="bare"`, and the A cases run with it. The
+   default departs from the contract and adds `X-Inertia-Location`, because the
+   client raises an HTTP exception for a `409` without one. `useAppUpdate` tests
+   `status === 409` and works with either. `X-Inertia-Version` is there for client
+   3, which otherwise reloads the page for a request made in the background.
 
 2. **An unknown partial key resolves to nothing — it does not raise.**
    `useAppUpdate` pings with `X-Inertia-Partial-Data: __app_update_ping__`, a
@@ -61,8 +61,7 @@ Stated here so it is a decision rather than a discovery:
 
 - No SSR, no Inertia v3 props (`deferredProps` / `mergeProps` /
   `encryptHistory` / `clearHistory`), no Django or WSGI, no server-rendered SEO.
-  Pin `@inertiajs/react` to `^2`. Dropping v3 is what makes this package small —
-  it is the one row the kit's spec prices moderate-hard.
+  A v3 client can read the page object; those props are what it cannot have.
 - **But `X-Inertia-Partial-Except` IS honoured**, despite the rest of v2 being
   out of scope. Ignoring it would *invert* its meaning and return precisely the
   props the caller asked to be spared. An unimplemented feature that sends more
@@ -70,12 +69,37 @@ Stated here so it is a decision rather than a discovery:
   "not implemented yet" decision here gets the same test: does ignoring this
   relax the request, or reverse it?
 
+## Where the clients look for the page object
+
+Read from the source of `@inertiajs/core` and `@inertiajs/react`:
+
+| Client | Reads |
+|---|---|
+| 1.x to 2.2 | the `data-page` attribute of the mount element |
+| 2.3 | the attribute, then `<script data-page="app" type="application/json">`; only the script with `future.useScriptElementForInitialPage` |
+| 3.x | only the script |
+
+`root_template()` prints both by default because the README promises that any
+Inertia React client works unchanged.
+
+## Invariants a change must keep
+
+- **Every URL that reaches a header or a page goes through `url.py`.** `back()` and
+  the stale-version answer can only name this site; `location()` can name any, but
+  cannot break out of the header.
+- **Only an Inertia request is partial**, or a cache could keep an HTML page with
+  props missing.
+- **The page JSON given to a template has no `<`, `>`, `&` or `'` in it**, so it is
+  the same JSON in an attribute and in a script.
+- `tests/fixtures/laravel-partial-props.json` was printed by inertia-laravel. Never
+  edit an expectation in it to fit this package.
+
 ## Testing
 
 ```bash
 pip install -e . --group dev
-pytest                      # 21 tests
-python tests/sabotage.py    # 8 mutations, all must be CAUGHT
+pytest
+python tests/sabotage.py    # every mutation must be CAUGHT
 ruff check . && ruff format --check . && mypy
 ```
 

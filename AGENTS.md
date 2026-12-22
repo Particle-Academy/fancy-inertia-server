@@ -16,7 +16,8 @@ Once published: `pip install fancy-inertia-server`.
 
 - Python `>=3.11`. Zero runtime dependencies; Starlette is used when present.
 - The client half is `@particle-academy/fancy-inertia` (or any Inertia React
-  client). Pin `@inertiajs/react` to `^2`.
+  client). Clients 1, 2 and 3 can all read the page; Inertia 3's own props are not
+  supported (see Traps).
 
 ## Find it on the Fancy MCP server
 
@@ -53,12 +54,20 @@ async def show_user(request: Request, user_id: int):
 - Exports: `InertiaMiddleware`, `InertiaConfig`, `inertia(request)` (takes a
   Starlette / FastAPI `Request` or a bare ASGI scope), `flatten_errors`,
   `make_response`; Vite helpers in `fancy_inertia_server.vite`.
-- `render(component, props)` answers HTML with `data-page` for a normal request
-  and page-object JSON for an `X-Inertia` one.
+- `render(component, props)` answers HTML with the page object in it for a normal
+  request and page-object JSON for an `X-Inertia` one.
+- `back(errors, component="Users/Create", props={...})` after a failed form: the
+  client gets that page with the errors in it. `props` replaces the props the client
+  has, so give all the page needs. `back()` without errors is a `303` to the page
+  the visitor came from, or to `fallback` (default `/`).
+- `location(url)` goes to a page outside the Inertia app, on any site.
 - Shared props: app-wide `InertiaConfig(share=lambda scope: {...})`, or per
   request `inertia(request).share(...)`. Page props win over both.
-- `root_template` can be any `Callable[[str], str]`; it receives the page JSON
-  already escaped for a single-quoted attribute.
+- `root_template` can be any `Callable[[str], str]`; the page JSON it receives is
+  safe in a single-quoted attribute and in a `<script type="application/json">`.
+- `root_template(page_object="both")` (the default) prints the page object where
+  Inertia 1 and 2 read it (`data-page` on the mount element) and where Inertia 3
+  reads it (`<script data-page="app">`). `"script"` or `"attribute"` prints one.
 - `asset_tags(..., react_refresh=True)` (the default) emits the React Fast
   Refresh preamble in dev; `dev_server="/"` for a same-origin dev server.
 
@@ -71,6 +80,15 @@ async def show_user(request: Request, user_id: int):
   SEO baseline. Set `clientOnly: false` on the client.
 - **Pass `react_refresh=False`** for a Vue / Svelte client, or a React setup not
   using `@vitejs/plugin-react`.
-- A stale asset version is answered with a bare `409` by the middleware, before
-  your handler runs; an external redirect is `409` with `X-Inertia-Location`.
-  Do not add that header to version responses yourself.
+- **`back(errors)` without `component` raises `ValueError`** for an Inertia request:
+  a form does not say which page it is on.
+- **`back()` needs the real `Host` header.** Behind a proxy that changes it, every
+  `back()` goes to `fallback`.
+- **`location()` raises `ValueError`** for control characters and for `javascript:`,
+  `data:` and `vbscript:` URLs. It does not check the site: check a target that
+  comes from a visitor yourself.
+- The middleware answers an old asset version with a `409` and `X-Inertia-Location`
+  before your handler runs, and the client loads the page again. `useAppUpdate`
+  works with that. `InertiaConfig(stale_response="bare")` leaves the location out;
+  then your app must handle the client's HTTP exception.
+- `NaN` and infinite numbers in props arrive as `null`.

@@ -28,17 +28,53 @@ SRC = pathlib.Path(__file__).resolve().parent.parent / "src" / "fancy_inertia_se
 MUTATIONS = [
     (
         "middleware.py",
-        'response = make_response(409, b"", {"vary": "X-Inertia"})',
-        'response = make_response(409, b"", {"vary": "X-Inertia", "x-inertia-location": "/"})',
-        "stale version sends X-Inertia-Location -- the documented-protocol "
-        "misreading, which makes every stale response look like a redirect",
+        'if self.config.stale_response == "location":',
+        "if True:",
+        "bare is ignored, so a stale version cannot be told from a redirect",
+    ),
+    (
+        "middleware.py",
+        'if self.config.stale_response == "location":',
+        "if False:",
+        "a stale version has no location, so every link opens an error dialog",
+    ),
+    (
+        "middleware.py",
+        "            send = _see_other(send)",
+        "            pass",
+        "a 302 after a DELETE is followed with a DELETE",
     ),
     (
         "inertia.py",
-        "merged = {key: value for key, value in merged.items() if key in keys}",
-        "merged = {key: merged[key] for key in keys}",
-        "unknown partial key raises KeyError -- what a naive partial "
-        "implementation does, and it 500s the app-update ping",
+        "        if _covers(except_, path) or not (asked or _leads_to(only, path)):\n"
+        "            continue",
+        "        if _covers(except_, path):\n            continue\n"
+        "        if not (asked or _leads_to(only, path)):\n            raise KeyError(path)",
+        "a partial reload that names other props raises, which 500s the app-update ping",
+    ),
+    (
+        "inertia.py",
+        "asked = not only or _covers(only, path)",
+        "asked = _covers(only, path)",
+        "except without only gives nothing",
+    ),
+    (
+        "inertia.py",
+        "(not asked or _leads_to(except_, path))",
+        "False",
+        "a nested path sends its whole parent",
+    ),
+    (
+        "inertia.py",
+        'path.startswith(f"{name}.")',
+        "path.startswith(name)",
+        "only=auth also sends author",
+    ),
+    (
+        "inertia.py",
+        "if not self.is_inertia or self.header",
+        "if self.header",
+        "a plain request can get an HTML page with props missing",
     ),
     (
         "middleware.py",
@@ -54,22 +90,93 @@ MUTATIONS = [
     ),
     (
         "inertia.py",
-        'return make_response(409, b"", {"x-inertia-location": url})',
-        'return make_response(409, b"", {})',
-        "external redirect loses its Location header, so the client cannot "
-        "tell it from a stale asset version",
+        'make_response(409, b"", {"x-inertia-location": target, "vary": "X-Inertia"})',
+        'make_response(409, b"", {"vary": "X-Inertia"})',
+        "external redirect loses its Location header",
     ),
     (
         "inertia.py",
-        "        if not requested:\n            return None",
-        "        if not requested:\n            return set()",
-        "non-partial request treated as asking for nothing -- every page renders with empty props",
+        'make_response(409, b"", {"x-inertia-location": target, "vary": "X-Inertia"})',
+        'make_response(409, b"", {"x-inertia-location": target})',
+        "location() without Vary",
     ),
     (
         "inertia.py",
-        "if partial_component and partial_component != component:\n            return None",
-        "if False:\n            return None",
+        'make_response(status, b"", {"location": target, "vary": "X-Inertia"})',
+        'make_response(status, b"", {"location": target})',
+        "back() without Vary",
+    ),
+    (
+        "inertia.py",
+        'self.header("x-inertia-partial-component") != component',
+        "False",
         "partial reload not scoped to its component, so navigating returns a partial page",
+    ),
+    (
+        "inertia.py",
+        "{bag: errors} if bag else errors",
+        "errors",
+        "the error bag is ignored",
+    ),
+    (
+        "inertia.py",
+        "        if not component:\n            raise",
+        "        if component is None and False:\n            raise",
+        "errors go to a page without a component",
+    ),
+    (
+        "inertia.py",
+        'if "NaN" in text or "Infinity" in text:',
+        "if False:",
+        "NaN is sent as it is, which no browser can parse",
+    ),
+    (
+        "inertia.py",
+        '.replace("<", ',
+        '.replace("\\0", ',
+        "a prop can close the script the page object is in",
+    ),
+    (
+        "url.py",
+        "ord(character) < 0x20 or",
+        "False or",
+        "a line break in a redirect target starts a new header",
+    ),
+    (
+        "url.py",
+        "if scheme and scheme[1].lower() in NOT_A_PLACE:",
+        "if scheme and scheme[1] in NOT_A_PLACE:",
+        "JavaScript: in capitals is accepted",
+    ),
+    (
+        "url.py",
+        "if (page.hostname, page.port or default) != (here.hostname, here.port or default):",
+        "if False:",
+        "back() takes the path of a referer on another host",
+    ),
+    (
+        "url.py",
+        'if text.startswith("//"):',
+        "if False:",
+        "a path of two slashes is a redirect to another host",
+    ),
+    (
+        "url.py",
+        '_VISIBLE.replace("\\\\", "").replace("#", "")',
+        '_VISIBLE.replace("#", "")',
+        "a path of slash and backslash is a redirect to another host",
+    ),
+    (
+        "url.py",
+        'if not raw or unquote(raw.decode("latin-1")) != path:',
+        "if True:",
+        "raw_path is not used, so an encoded slash is lost",
+    ),
+    (
+        "vite.py",
+        'for imported in chunk.get("imports", []):',
+        "for imported in []:",
+        "CSS of imported chunks is missing",
     ),
     (
         "middleware.py",

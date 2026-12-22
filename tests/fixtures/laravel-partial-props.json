@@ -1,0 +1,196 @@
+{
+  "source": {
+    "package": "inertiajs/inertia-laravel",
+    "version": "v3.1.0"
+  },
+  "note": "Props given to PHP as a function are written here as their value; the two rows with a nested path had some. Expected values are unchanged.",
+  "rows": [
+    {
+      "name": "plain props",
+      "headers": {
+        "X-Inertia": "true"
+      },
+      "shared": {},
+      "props": {
+        "a": 1,
+        "b": {
+          "c": [
+            1,
+            2
+          ]
+        }
+      },
+      "expected": {
+        "a": 1,
+        "b": {
+          "c": [
+            1,
+            2
+          ]
+        }
+      }
+    },
+    {
+      "name": "shared props and their names",
+      "headers": {
+        "X-Inertia": "true"
+      },
+      "shared": {
+        "app": "x",
+        "a": 0
+      },
+      "props": {
+        "a": 1
+      },
+      "expected": {
+        "app": "x",
+        "a": 1
+      }
+    },
+    {
+      "name": "only and except together",
+      "headers": {
+        "X-Inertia": "true",
+        "X-Inertia-Partial-Data": "a,b",
+        "X-Inertia-Partial-Except": "b",
+        "X-Inertia-Partial-Component": "Page"
+      },
+      "shared": {},
+      "props": {
+        "a": 1,
+        "b": 2,
+        "c": 3
+      },
+      "expected": {
+        "a": 1
+      }
+    },
+    {
+      "name": "except alone",
+      "headers": {
+        "X-Inertia": "true",
+        "X-Inertia-Partial-Except": "a",
+        "X-Inertia-Partial-Component": "Page"
+      },
+      "shared": {},
+      "props": {
+        "a": 1,
+        "b": 2,
+        "c": 3
+      },
+      "expected": {
+        "b": 2,
+        "c": 3
+      }
+    },
+    {
+      "name": "another component gets everything",
+      "headers": {
+        "X-Inertia": "true",
+        "X-Inertia-Partial-Data": "a",
+        "X-Inertia-Partial-Component": "Other"
+      },
+      "shared": {},
+      "props": {
+        "a": 1,
+        "b": 2
+      },
+      "expected": {
+        "a": 1,
+        "b": 2
+      }
+    },
+    {
+      "name": "partial data without a component gets everything",
+      "headers": {
+        "X-Inertia": "true",
+        "X-Inertia-Partial-Data": "a"
+      },
+      "shared": {},
+      "props": {
+        "a": 1,
+        "b": 2
+      },
+      "expected": {
+        "a": 1,
+        "b": 2
+      }
+    },
+    {
+      "name": "only a nested path",
+      "headers": {
+        "X-Inertia": "true",
+        "X-Inertia-Partial-Data": "auth.user",
+        "X-Inertia-Partial-Component": "Page"
+      },
+      "shared": {},
+      "props": {
+        "auth": {
+          "user": {
+            "id": 1
+          },
+          "team": "must not be sent"
+        },
+        "z": 1
+      },
+      "expected": {
+        "auth": {
+          "user": {
+            "id": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "except a nested path",
+      "headers": {
+        "X-Inertia": "true",
+        "X-Inertia-Partial-Except": "auth.team",
+        "X-Inertia-Partial-Component": "Page"
+      },
+      "shared": {},
+      "props": {
+        "auth": {
+          "user": 1,
+          "team": "must not be sent"
+        },
+        "z": 1
+      },
+      "expected": {
+        "auth": {
+          "user": 1
+        },
+        "z": 1
+      }
+    },
+    {
+      "name": "a prefix that is not a path segment",
+      "headers": {
+        "X-Inertia": "true",
+        "X-Inertia-Partial-Data": "auth",
+        "X-Inertia-Partial-Component": "Page"
+      },
+      "shared": {},
+      "props": {
+        "auth": 1,
+        "author": 2
+      },
+      "expected": {
+        "auth": 1
+      }
+    },
+    {
+      "name": "unknown keys give nothing",
+      "headers": {
+        "X-Inertia": "true",
+        "X-Inertia-Partial-Data": "__proto__,constructor,nope.deep",
+        "X-Inertia-Partial-Component": "Page"
+      },
+      "shared": {},
+      "props": {
+        "a": 1
+      },
+      "expected": {}
+    }
+  ]
+}

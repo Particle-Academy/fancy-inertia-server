@@ -10,7 +10,7 @@ prop resolution raise.
 
 from __future__ import annotations
 
-from .asgi_types import ASGIApp, Receive, Scope, Send
+from .asgi_types import ASGIApp, Message, Receive, Scope, Send
 from .inertia import Inertia, InertiaConfig
 from .response import make_response
 
@@ -20,6 +20,10 @@ from .response import make_response
 #: submit anything, and the client cannot retry a mutation it has already sent —
 #: so version-gating a write turns a soft "please reload" into lost work.
 VERSION_CHECKED_METHODS = frozenset({"GET"})
+
+#: A browser follows a 302 after one of these with the same method, so the client
+#: would send a DELETE to the page it is redirected to. A 303 is followed with GET.
+REPLAYED_ON_302 = frozenset({"PUT", "PATCH", "DELETE"})
 
 
 class InertiaMiddleware:
@@ -53,14 +57,20 @@ class InertiaMiddleware:
             state[Inertia.SCOPE_KEY] = inertia
 
         if self._is_stale(inertia, scope):
-            # A BARE 409. No `X-Inertia-Location` — the client's
-            # `isLocationVisit()` is `hasStatus(409) && hasHeader(
-            # "x-inertia-location")`, so adding it here would make every stale
-            # version read as an external redirect and the update banner would
-            # never fire.
-            response = make_response(409, b"", {"vary": "X-Inertia"})
+            headers = {"vary": "X-Inertia"}
+            if self.config.stale_response == "location":
+                # The client reloads this address. Without the header it raises an
+                # HTTP exception, so every link would fail until a reload by hand.
+                # The version tells client 3 why, and it then does not reload for a
+                # request the visitor did not make.
+                headers["x-inertia-location"] = inertia.url
+                headers["x-inertia-version"] = self.config.resolve_version()
+            response = make_response(409, b"", headers)
             await response(scope, receive, send)
             return
+
+        if inertia.is_inertia and scope.get("method", "GET").upper() in REPLAYED_ON_302:
+            send = _see_other(send)
 
         await self.app(scope, receive, send)
 
@@ -85,3 +95,14 @@ class InertiaMiddleware:
             return False
 
         return sent != current
+
+
+def _see_other(send: Send) -> Send:
+    """Turns a 302 into a 303, whichever part of the app sends it."""
+
+    async def wrapped(message: Message) -> None:
+        if message["type"] == "http.response.start" and message["status"] == 302:
+            message = {**message, "status": 303}
+        await send(message)
+
+    return wrapped

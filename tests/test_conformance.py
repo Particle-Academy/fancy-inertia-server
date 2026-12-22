@@ -12,16 +12,14 @@ Two of them exist because the spec says they are the things that silently break:
   unknown partial key turns the update detector into a permanent no-op, or into
   noise. The spec calls this "the single most likely thing to break on a
   hand-rolled adapter".
-* **A3 vs A7** -- a stale asset version is a BARE 409. `409 +
-  X-Inertia-Location` is the external-redirect branch, and `isLocationVisit()`
-  in the client is literally `hasStatus(409) && hasHeader("x-inertia-location")`.
-  Conflating them is the reading the protocol docs invite, and it is wrong: the
-  app-update banner would never appear, because every stale-version response
-  would be taken as a redirect instead.
+* **A3 vs A7** -- the contract wants a BARE 409 for a stale asset version, so
+  these cases run with `stale_response="bare"`. It is not the default: the client
+  treats a 409 without a location as an HTTP exception, and Inertia's
+  documentation and inertia-laravel both send `X-Inertia-Location`.
+  `useAppUpdate` tests `status === 409` and works with either.
 
-A8 (`X-Inertia-Partial-Except` / `X-Inertia-Reset`) is deliberately out of scope
-for 0.1.0 -- see `test_partial_except.py`, which asserts the part of A8 that
-cannot be left unimplemented without INVERTING its meaning.
+A8: `X-Inertia-Partial-Except` is covered in `test_behaviour.py`.
+`X-Inertia-Reset` only affects merge props, which this package does not have.
 """
 
 from __future__ import annotations
@@ -41,7 +39,9 @@ VERSION = "v1-abc"
 
 def make_app(props: dict | None = None, *, version: str = VERSION):
     """A minimal ASGI app that renders one Inertia page."""
-    config = InertiaConfig(version=version, root_template=_root_template)
+    # The contract wants a BARE 409. That is an option: the default follows Inertia's
+    # documentation and is covered in test_behaviour.py.
+    config = InertiaConfig(version=version, root_template=_root_template, stale_response="bare")
     page_props = props if props is not None else {"name": "react-fancy", "stars": 10}
 
     async def app(scope, receive, send):
@@ -111,8 +111,6 @@ def test_a3_stale_version_returns_409_without_an_inertia_location_header():
     response = make_app().get(URL, headers={"X-Inertia": "true", "X-Inertia-Version": "stale"})
 
     assert response.status == 409
-    # The whole point. With this header the client takes it as an external
-    # redirect and the app-update banner never fires.
     assert response.header("x-inertia-location") is None
 
 
@@ -253,10 +251,11 @@ def test_a6_errors_are_a_flat_record_of_field_to_one_string():
     async def app(scope, receive, send):
         inertia = Inertia.from_scope(scope)
         response = inertia.back(
+            component=COMPONENT,
             errors={
                 "email": "The email field is required.",
                 "address.city": "The city is invalid.",
-            }
+            },
         )
         await response(scope, receive, send)
 
@@ -312,7 +311,7 @@ def test_a7_external_redirect_is_409_with_x_inertia_location():
 
 
 def test_a7_a_location_visit_is_distinguishable_from_a_stale_version():
-    """The two 409s must not be confusable -- that is the entire point of A3+A7.
+    """With `stale_response="bare"` the two 409s can be told apart.
 
     `isLocationVisit()` in @inertiajs/core is
     `hasStatus(409) && hasHeader("x-inertia-location")`, so the ONLY thing

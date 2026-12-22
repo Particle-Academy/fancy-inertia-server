@@ -109,3 +109,30 @@ def test_a_leading_slash_on_the_entry_is_tolerated():
 
     assert f"{DEV}//" not in html
     assert f'src="{DEV}/{ENTRY}"' in html
+
+
+# ---------------------------------------------------------------------------
+# CSS of imported chunks
+# ---------------------------------------------------------------------------
+
+
+def test_the_css_of_imported_chunks_is_linked_once_and_before_the_script(tmp_path):
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                ENTRY: {"file": "app.js", "css": ["app.css"], "imports": ["_a.js", "_b.js"]},
+                # _a and _b import each other, and both use shared.css.
+                "_a.js": {"file": "a.js", "css": ["shared.css"], "imports": ["_b.js"]},
+                "_b.js": {"file": "b.js", "css": ["b.css", "shared.css"], "imports": ["_a.js"]},
+                "lazy.tsx": {"file": "lazy.js", "css": ["lazy.css"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    html = asset_tags(entry=ENTRY, manifest_path=manifest)()
+
+    links = [f'<link rel="stylesheet" href="/build/{css}">' for css in ("b.css", "shared.css")]
+    links.append('<link rel="stylesheet" href="/build/app.css">')
+    assert html == "".join(links) + '<script type="module" src="/build/app.js"></script>'

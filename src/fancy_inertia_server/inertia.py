@@ -9,12 +9,14 @@ other ASGI server without depending on any of them. Starlette is imported
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from .asgi_types import InertiaResponse, Scope
 from .response import make_response
+from .url import redirect_target, referer_path, request_url
 
 PING_PROP = "__app_update_ping__"
 
@@ -45,6 +47,60 @@ def flatten_errors(errors: Mapping[str, Any]) -> dict[str, str]:
     return flat
 
 
+def _names(header: str | None) -> list[str]:
+    return [name.strip() for name in (header or "").split(",") if name.strip()]
+
+
+def _covers(paths: list[str], path: str) -> bool:
+    """Is `path` one of these, or inside one? Whole segments: `auth` is not `author`."""
+    return any(path == name or path.startswith(f"{name}.") for name in paths)
+
+
+def _leads_to(paths: list[str], path: str) -> bool:
+    return any(name.startswith(f"{path}.") for name in paths)
+
+
+def _pick(
+    node: Mapping[Any, Any], only: list[str], except_: list[str], prefix: str = ""
+) -> dict[Any, Any]:
+    """What a partial reload gets, by the rules of inertia-laravel's PropsResolver.
+
+    A name that matches nothing gives nothing; it never raises. The app-update
+    ping asks for `__app_update_ping__`, a prop no page declares.
+    """
+    picked: dict[Any, Any] = {}
+
+    for key, value in node.items():
+        path = f"{prefix}{key}"
+        asked = not only or _covers(only, path)
+        if _covers(except_, path) or not (asked or _leads_to(only, path)):
+            continue
+        # A list is sent whole: the client replaces it, so it must have no holes.
+        if isinstance(value, Mapping) and (not asked or _leads_to(except_, path)):
+            value = _pick(value, only, except_, f"{path}.")
+        picked[key] = value
+
+    return picked
+
+
+def _finite(value: Any) -> Any:
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {key: _finite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite(item) for item in value]
+    return value
+
+
+def _json(page: dict[str, Any]) -> str:
+    """JSON has no NaN or Infinity. They become null, as in `JSON.stringify`."""
+    text = json.dumps(page)
+    if "NaN" in text or "Infinity" in text:
+        text = json.dumps(_finite(page), allow_nan=False)
+    return text
+
+
 @dataclass
 class InertiaConfig:
     """How this app answers the Inertia protocol.
@@ -61,6 +117,16 @@ class InertiaConfig:
     share: Callable[[Scope], Mapping[str, Any]] | None = None
     #: Where the page object is mounted in the root template.
     root_id: str = "app"
+    #: How a request with an old asset version is answered. "location" is a 409
+    #: with `X-Inertia-Location`, and the client reloads the page. "bare" is a 409
+    #: without it, which the client raises as an HTTP exception.
+    stale_response: Literal["location", "bare"] = "location"
+
+    def __post_init__(self) -> None:
+        if self.stale_response not in ("location", "bare"):
+            raise ValueError(
+                f'stale_response must be "location" or "bare", not {self.stale_response!r}.'
+            )
 
     def resolve_version(self) -> str:
         return self.version() if callable(self.version) else self.version
@@ -103,9 +169,8 @@ class Inertia:
 
     @property
     def url(self) -> str:
-        path = self.scope.get("path", "/")
-        query = self.scope.get("query_string", b"").decode()
-        return f"{path}?{query}" if query else path
+        """Path and query of this request, encoded, and always on this site."""
+        return request_url(self.scope)
 
     def share(self, **values: Any) -> None:
         """Add props to every page rendered on this request."""
@@ -113,68 +178,58 @@ class Inertia:
 
     # -- partial reloads --------------------------------------------------
 
-    def _partial_keys(self, component: str) -> set[str] | None:
-        """Which props this request asked for, or None for all of them.
+    def _partial(self, component: str, props: dict[str, Any]) -> dict[str, Any]:
+        """These props, or the ones a partial reload of this component asked for."""
+        # Only an Inertia request can be partial. Otherwise a plain request could
+        # get an HTML page with props missing, which a cache may give everyone.
+        # Another component, or none, means this is not a reload of this page.
+        if not self.is_inertia or self.header("x-inertia-partial-component") != component:
+            return props
 
-        Returns None rather than an empty set when the request is not partial:
-        empty is a legitimate answer (the app-update ping asks for a prop that
-        does not exist and must receive nothing), so the two cannot share a
-        representation. Conflating them is how the ping returns a full page.
-        """
-        requested = self.header("x-inertia-partial-data")
-        if not requested:
-            return None
-
-        # Inertia scopes a partial reload to the component it came from. A
-        # mismatch means the user navigated, so the full props are correct.
-        partial_component = self.header("x-inertia-partial-component")
-        if partial_component and partial_component != component:
-            return None
-
-        keys = {key.strip() for key in requested.split(",") if key.strip()}
-
-        # `X-Inertia-Partial-Except` is honoured even though the rest of v2 is
-        # not: IGNORING it would INVERT its meaning, returning precisely the
-        # props the client asked to be spared. An unimplemented feature that
-        # sends MORE data than requested is not a missing feature, it is a wrong
-        # answer. See CONTRIBUTING.md "What it does not do".
-        except_header = self.header("x-inertia-partial-except")
-        if except_header:
-            keys -= {key.strip() for key in except_header.split(",") if key.strip()}
-
-        return keys
+        return _pick(
+            props,
+            _names(self.header("x-inertia-partial-data")),
+            _names(self.header("x-inertia-partial-except")),
+        )
 
     # -- responses --------------------------------------------------------
 
     def render(self, component: str, props: Mapping[str, Any] | None = None) -> InertiaResponse:
         """Render a page: an Inertia JSON response, or the full HTML document."""
+        return self._page(component, props or {}, self.url)
+
+    def _page(
+        self,
+        component: str,
+        props: Mapping[str, Any],
+        url: str,
+        errors: dict[str, str] | None = None,
+    ) -> InertiaResponse:
         merged: dict[str, Any] = {}
 
         if self.config.share is not None:
             merged.update(self.config.share(self.scope))
 
         merged.update(self._shared)
-        merged.update(props or {})
+        merged.update(props)
+        merged = self._partial(component, merged)
 
-        keys = self._partial_keys(component)
-        if keys is not None:
-            # An unknown key yields nothing rather than raising. The app-update
-            # ping asks for `__app_update_ping__`, a prop no page declares, and
-            # an adapter that errors here turns the update detector into a
-            # permanent no-op. Spec 3.4 calls it the most likely silent breakage.
-            merged = {key: value for key, value in merged.items() if key in keys}
+        if errors is not None:
+            # The answer to this request, so no filter drops them.
+            bag = self.header("x-inertia-error-bag")
+            merged["errors"] = {bag: errors} if bag else errors
 
         page = {
             "component": component,
             "props": merged,
-            "url": self.url,
+            "url": url,
             "version": self.config.resolve_version(),
         }
 
         if self.is_inertia:
             return make_response(
                 200,
-                json.dumps(page).encode(),
+                _json(page).encode(),
                 {
                     "content-type": "application/json; charset=utf-8",
                     "x-inertia": "true",
@@ -191,15 +246,15 @@ class Inertia:
                 "Set InertiaConfig(root_template=…) — see README 'Root template'."
             )
 
-        # Single quotes delimit the attribute, so an apostrophe in a prop would
-        # close it early. `&apos;` is the only escape the attribute needs; `<`
-        # and `&` are escaped too so a prop can never open a tag.
+        # JSON escapes, not HTML entities: this text is the same JSON inside a
+        # single-quoted attribute and inside a <script>, and no value in it can
+        # close either one.
         page_json = (
-            json.dumps(page)
-            .replace("&", "&amp;")
-            .replace("<", "&lt;")
-            .replace(">", "&gt;")
-            .replace("'", "&apos;")
+            _json(page)
+            .replace("&", "\\u0026")
+            .replace("<", "\\u003c")
+            .replace(">", "\\u003e")
+            .replace("'", "\\u0027")
         )
 
         return make_response(
@@ -209,40 +264,55 @@ class Inertia:
         )
 
     def location(self, url: str) -> InertiaResponse:
-        """An EXTERNAL redirect: 409 WITH `X-Inertia-Location`.
+        """A redirect to a page that is not an Inertia page, on this site or another.
 
-        The client's `isLocationVisit()` is literally
-        `hasStatus(409) && hasHeader("x-inertia-location")`, so this header is
-        the only thing separating this from a stale-asset 409. Never send it on
-        a version mismatch.
+        For an Inertia request that is a 409 with `X-Inertia-Location`, which the
+        client answers with a full page visit. Raises ValueError for a target with
+        a control character in it, and for a `javascript:`, `data:` or `vbscript:`
+        URL. It does not check which site the target is on.
         """
+        target = redirect_target(url)
         if self.is_inertia:
-            return make_response(409, b"", {"x-inertia-location": url})
+            return make_response(409, b"", {"x-inertia-location": target, "vary": "X-Inertia"})
 
-        return make_response(302, b"", {"location": url})
+        return self._redirect(302, target)
 
-    def back(self, errors: Mapping[str, Any] | None = None, status: int = 303) -> InertiaResponse:
-        """Redirect to the referrer, carrying flattened validation errors."""
-        target = self.header("referer") or "/"
+    def back(
+        self,
+        errors: Mapping[str, Any] | None = None,
+        status: int = 303,
+        *,
+        component: str | None = None,
+        props: Mapping[str, Any] | None = None,
+        fallback: str = "/",
+    ) -> InertiaResponse:
+        """Back to the page the visitor came from, if that is on this host.
+
+        Without a usable referer it goes to `fallback`. With `errors`, an Inertia
+        request gets the form's page again with the errors in it: name that page's
+        `component`, and give the `props` it needs, because the client replaces the
+        ones it has. Any other request is redirected and the errors are lost.
+        """
+        target = referer_path(self.header("referer"), self._host()) or redirect_target(fallback)
         flat = flatten_errors(errors or {})
 
-        if self.is_inertia:
-            # Re-rendering with the errors as props is what the client expects
-            # after a failed submit; a bare redirect loses them.
-            page = {
-                "component": self.header("x-inertia-partial-component") or "",
-                "props": {"errors": flat},
-                "url": target,
-                "version": self.config.resolve_version(),
-            }
-            return make_response(
-                200,
-                json.dumps(page).encode(),
-                {
-                    "content-type": "application/json; charset=utf-8",
-                    "x-inertia": "true",
-                    "vary": "X-Inertia",
-                },
-            )
+        if not flat or not self.is_inertia:
+            return self._redirect(status, target)
 
-        return make_response(status, b"", {"location": target})
+        component = component or self.header("x-inertia-partial-component")
+        if not component:
+            raise ValueError(
+                "back() with errors needs the component the form is on: the request does "
+                'not say. Pass back(errors, component="Users/Create", props={...}).'
+            )
+        return self._page(component, props or {}, target, flat)
+
+    def _host(self) -> str:
+        host = self.header("host")
+        if host:
+            return host
+        name, port = self.scope.get("server") or ("", None)
+        return f"{name}:{port}" if port else str(name)
+
+    def _redirect(self, status: int, target: str) -> InertiaResponse:
+        return make_response(status, b"", {"location": target, "vary": "X-Inertia"})

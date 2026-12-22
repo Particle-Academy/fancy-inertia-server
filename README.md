@@ -60,18 +60,19 @@ async def show_user(request: Request, user_id: int):
 ```
 
 That is the whole integration. A request without `X-Inertia` gets the HTML
-document with the page object in `data-page`; a request with it gets the page
-object as JSON.
+document with the page object in it; a request with it gets the page object as
+JSON.
 
 ## What you get
 
 | | |
 |---|---|
 | **Page objects** | `component` / `props` / `url` / `version`, as both first-byte HTML and `X-Inertia` JSON |
-| **Partial reloads** | `X-Inertia-Partial-Data` and `X-Inertia-Partial-Except`, scoped to the requesting component |
-| **Redeploy detection** | asset versioning + a bare `409`, which is what `useAppUpdate` needs |
-| **Validation errors** | `props.errors` flattened to one string per field, dotted keys intact |
-| **External redirects** | `409` **with** `X-Inertia-Location` |
+| **Partial reloads** | `X-Inertia-Partial-Data` and `X-Inertia-Partial-Except`, with paths such as `auth.user`, for the component that asked |
+| **Redeploy detection** | a client with an old asset version gets a `409` and loads the page again; `useAppUpdate` works with it |
+| **Validation errors** | `back(errors, component=...)`: `props.errors` with one string per field, dotted keys intact, in the error bag the form asked for |
+| **External redirects** | `location(url)`: `409` with `X-Inertia-Location`, or a `302` for a normal request |
+| **Redirects after a write** | a `302` after `PUT`, `PATCH` or `DELETE` becomes a `303` |
 | **Shared props** | per-request via `inertia(request).share(...)`, or app-wide via `InertiaConfig(share=...)` |
 | **Vite** | asset version from the manifest, script tags from the dev server or the manifest |
 
@@ -87,19 +88,53 @@ InertiaConfig(share=lambda scope: {"auth": {"user": current_user(scope)}})
 inertia(request).share(flash=pop_flash(request))
 ```
 
+## Forms
+
+```python
+@app.post("/users")
+async def create_user(request: Request):
+    page = inertia(request)
+    data, errors = validate(await request.json())
+    if errors:
+        # The page the form is on, and the props it needs.
+        return page.back(errors, component="Users/Create", props={"roles": roles()})
+    save(data)
+    return page.back(fallback="/users")
+```
+
+An Inertia request gets the form's page with the errors in it. A normal request is
+redirected and the errors are lost.
+
+`back()` goes to the path of the `Referer`, and only when its host is the one in the
+`Host` header. Otherwise it goes to `fallback` (default `/`). A proxy in front of
+your app must pass the original `Host` on.
+
+`location(url)` leaves your Inertia app. It raises `ValueError` for a target with a
+control character and for a `javascript:`, `data:` or `vbscript:` URL. It does
+**not** check which site the target is on: do that yourself when the target comes
+from a visitor.
+
 ## Root template
 
 `root_template()` is a convenience, not a requirement. Pass any
-`Callable[[str], str]` — it receives the page JSON already escaped for a
-single-quoted attribute, and returns the whole document:
+`Callable[[str], str]` that returns the whole document. The page JSON it receives is
+safe to print as it is, in a **single**-quoted attribute and inside a
+`<script type="application/json">`:
 
 ```python
 def my_template(page_json: str) -> str:
-    return f"<!DOCTYPE html>…<div id='app' data-page='{page_json}'></div>…"
+    page = f'<script data-page="app" type="application/json">{page_json}</script>'
+    return f'<!DOCTYPE html>…{page}<div id="app"></div>…'
 
 
 InertiaConfig(root_template=my_template)
 ```
+
+**Where the page object goes depends on the client.** Inertia 1 and 2 read the
+`data-page` attribute of the mount element. Inertia 3 reads only the `<script>`
+above. `root_template()` prints both, so any of them works. That sends the props
+twice; when you know your client, `root_template(page_object="script")` (Inertia 3)
+or `page_object="attribute"` (1 and 2) sends them once.
 
 ## Three things that will bite a hand-rolled adapter
 
@@ -112,11 +147,10 @@ covered by a conformance fixture.
    a permanent no-op, or makes every deploy 500. Here, unknown keys resolve to
    nothing — for any name, not just that one.
 
-2. **A stale asset version is a BARE `409`.** `409` *with* `X-Inertia-Location`
-   means an external redirect; the client's `isLocationVisit()` is literally
-   `hasStatus(409) && hasHeader("x-inertia-location")`. Sending the header on a
-   version mismatch means the update banner never appears, because every stale
-   response is read as a redirect.
+2. **A stale asset version is a `409` with `X-Inertia-Location`.** The client then
+   loads the page again. Without that header it raises an HTTP exception, so after a
+   deploy every link opens an error dialog. If your app handles that exception
+   itself, `InertiaConfig(stale_response="bare")` leaves the header out.
 
 3. **`props.errors` must be flat.** `{"email": "Required."}`, never
    `{"email": ["Required."]}` — a list renders as `[object Array]` into
@@ -135,8 +169,8 @@ Stated rather than discovered:
   this adapter renders CSR only. The client degrades to CSR with no
   configuration.
 - **No Inertia v3 props** — `deferredProps`, `mergeProps`, `encryptHistory`,
-  `clearHistory`. Pin `@inertiajs/react` to `^2`. This is the one row the kit's
-  spec prices moderate-hard, and dropping it is what makes this package small.
+  `clearHistory`. Inertia 3 clients can read the pages this package sends, but not
+  use those features with it.
 - **No Django or WSGI.** ASGI only. Django support is deferred to a consumer who
   wants it, rather than guessed at now.
 - **No server-rendered SEO baseline.** Set `clientOnly: false` on the client.
@@ -149,9 +183,10 @@ data than requested is not a missing feature, it is a wrong answer.
 ## Conformance
 
 `tests/test_conformance.py` is fixtures A1–A7 of the kit's language-agnostic
-Inertia server contract, transcribed one test per fixture. That contract was
-derived by reading the `@inertiajs/core` client source rather than the Inertia
-documentation, so it asserts what the client actually does.
+Inertia server contract, transcribed one test per fixture. The contract wants a
+bare `409` for an old asset version, so those cases run with
+`stale_response="bare"`. `tests/test_behaviour.py` covers the default and the rest;
+its expected partial props were printed by inertia-laravel 3.1.0.
 
 ## Licence
 

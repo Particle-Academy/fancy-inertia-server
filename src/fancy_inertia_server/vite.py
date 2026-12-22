@@ -19,7 +19,7 @@ import hashlib
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 
 def manifest_version(manifest_path: str | Path) -> Callable[[], str]:
@@ -47,6 +47,29 @@ def manifest_version(manifest_path: str | Path) -> Callable[[], str]:
     return version
 
 
+def _css(manifest: dict[str, Any], entry: str) -> list[str]:
+    """The CSS of the entry and of every chunk it imports, each file once.
+
+    Vite lists a stylesheet under the chunk that uses it, so the entry's own list
+    misses whatever a shared chunk brings.
+    """
+    found: dict[str, None] = {}
+    seen: set[str] = set()
+
+    def collect(name: str) -> None:
+        if name in seen:
+            return
+        seen.add(name)
+        chunk = manifest.get(name, {})
+        # Imports first, so that the entry's own rules win.
+        for imported in chunk.get("imports", []):
+            collect(imported)
+        found.update(dict.fromkeys(chunk.get("css", [])))
+
+    collect(entry)
+    return list(found)
+
+
 def _tags_from_manifest(manifest: dict[str, Any], entry: str, base: str) -> list[str]:
     chunk = manifest.get(entry)
     if chunk is None:
@@ -57,7 +80,7 @@ def _tags_from_manifest(manifest: dict[str, Any], entry: str, base: str) -> list
     tags: list[str] = []
 
     # CSS first: a stylesheet after the module is a flash of unstyled content.
-    for css in chunk.get("css", []):
+    for css in _css(manifest, entry):
         tags.append(f'<link rel="stylesheet" href="{base}{css}">')
 
     tags.append(f'<script type="module" src="{base}{chunk["file"]}"></script>')
@@ -158,13 +181,27 @@ def root_template(
     root_id: str = "app",
     lang: str = "en",
     head: str = "",
+    page_object: Literal["both", "script", "attribute"] = "both",
 ) -> Callable[[str], str]:
     """A default root document. Replace it entirely whenever you need to.
 
-    `page_json` arrives already escaped for a single-quoted attribute.
+    `page_json` arrives safe to print as it is, both in a single-quoted attribute
+    and in a `<script type="application/json">`.
+
+    `page_object` says where the page object goes, because the clients disagree.
+    Inertia 1 and 2 read a `data-page` attribute on the mount element. Inertia 3
+    reads only `<script data-page="app" type="application/json">`; 2.3 can read it
+    too. "both" works with all of them and sends the props twice. When you know
+    your client, "script" (3) or "attribute" (1 and 2) sends them once.
     """
+    if page_object not in ("both", "script", "attribute"):
+        raise ValueError(
+            f'page_object must be "both", "script" or "attribute", not {page_object!r}.'
+        )
 
     def render(page_json: str) -> str:
+        script = f'<script data-page="{root_id}" type="application/json">{page_json}</script>'
+        attribute = f" data-page='{page_json}'"
         return (
             f'<!DOCTYPE html><html lang="{lang}"><head>'
             '<meta charset="utf-8">'
@@ -173,7 +210,8 @@ def root_template(
             f"{head}"
             f"{assets()}"
             "</head><body>"
-            f"<div id=\"{root_id}\" data-page='{page_json}'></div>"
+            f"{'' if page_object == 'attribute' else script}"
+            f'<div id="{root_id}"{"" if page_object == "script" else attribute}></div>'
             "</body></html>"
         )
 
