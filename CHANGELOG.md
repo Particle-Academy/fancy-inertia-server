@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Partial-reload headers are ignored on a request that is not an Inertia
   request.** They could produce an HTML page with props missing, and a cache could
   give that page to everyone. Nothing to do.
+- **`root_template()` escapes `title`.** A title with markup in it could add tags to
+  the page. **What to do:** pass plain text. If you escaped it yourself, stop, or
+  it shows `&amp;`.
 - **`location()` and `back()` send `Vary: X-Inertia`**, so a cache cannot give the
   answer for an Inertia request to a normal one. Nothing to do.
 

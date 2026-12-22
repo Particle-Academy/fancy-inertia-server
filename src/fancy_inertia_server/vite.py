@@ -16,6 +16,7 @@ not:
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -206,7 +207,7 @@ def root_template(
             f'<!DOCTYPE html><html lang="{lang}"><head>'
             '<meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            f"<title>{title}</title>"
+            f"<title>{html.escape(title, quote=False)}</title>"
             f"{head}"
             f"{assets()}"
             "</head><body>"

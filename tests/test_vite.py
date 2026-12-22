@@ -25,7 +25,7 @@ import json
 
 import pytest
 
-from fancy_inertia_server.vite import asset_tags
+from fancy_inertia_server.vite import asset_tags, root_template
 
 DEV = "http://localhost:5173"
 ENTRY = "resources/js/app.tsx"
@@ -136,3 +136,9 @@ def test_the_css_of_imported_chunks_is_linked_once_and_before_the_script(tmp_pat
     links = [f'<link rel="stylesheet" href="/build/{css}">' for css in ("b.css", "shared.css")]
     links.append('<link rel="stylesheet" href="/build/app.css">')
     assert html == "".join(links) + '<script type="module" src="/build/app.js"></script>'
+
+
+def test_the_title_is_text_and_cannot_add_a_tag() -> None:
+    page = root_template(assets=lambda: "", title="</title><script>alert(1)</script> & co")("{}")
+
+    assert "<title>&lt;/title&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; co</title>" in page
