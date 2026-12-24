@@ -6,13 +6,9 @@ is, is in [README.md](./README.md). Notes for working ON this repo's code are in
 
 ## Install
 
-Not on PyPI yet. Until it is:
-
 ```bash
-pip install git+https://github.com/Particle-Academy/fancy-inertia-server@main
+pip install fancy-inertia-server
 ```
-
-Once published: `pip install fancy-inertia-server`.
 
 - Python `>=3.11`. Zero runtime dependencies; Starlette is used when present.
 - The client half is `@particle-academy/fancy-inertia` (or any Inertia React
@@ -21,10 +17,10 @@ Once published: `pip install fancy-inertia-server`.
 
 ## Find it on the Fancy MCP server
 
-Not listed on the Fancy MCP catalog server
-(`https://ui.particle.academy/mcp`, MCP id `fancy-ui`) yet; it appears there
-once published. Look for it later with `search-backend-packages` (stack
-`python`). The client, `fancy-inertia`, is listed: `search-components` or
+The catalog server is `https://ui.particle.academy/mcp` (streamable HTTP, no API
+key; MCP id `fancy-ui`). This package is the registry entry `fancy-inertia-server`. Find it with
+`search-backend-packages` (stack `python`), and get the exact command with
+`install-instructions`. The client, `fancy-inertia`, is listed: `search-components` or
 `install-instructions` with the slug `fancy-inertia`.
 
 ## API essentials
